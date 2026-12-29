@@ -1,0 +1,66 @@
+import { readFileSync } from 'node:fs';
+import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
+import { doc, getDoc, setDoc, updateDoc, writeBatch, serverTimestamp } from 'firebase/firestore';
+const env=await initializeTestEnvironment({projectId:'demo-localby',firestore:{rules:readFileSync(new URL('../firestore.rules',import.meta.url),'utf8')}});
+const user=id=>env.authenticatedContext(id,{email_verified:true}).firestore();
+const a=user('alice'),b=user('bob'),c=user('charlie');
+const area='gurugram|sector%2018';
+const qpath=`lucalby_areas/${area}/questions/question1`;
+const answerPath=`${qpath}/answers/reply1`;
+try {
+  await env.withSecurityRulesDisabled(async ctx=>{
+    const db=ctx.firestore();
+    await setDoc(doc(db,qpath),{uid:'alice',author:'Alice',text:'A normal question',createdAt:serverTimestamp(),status:'approved',category:'General',answerPrivacy:'private'});
+    await setDoc(doc(db,'localby_profiles/alice'),{name:'Alice',username:'alice',avatar:0,bio:'',profession:''});
+    await setDoc(doc(db,'localby_private_gender/alice'),{gender:'Female',showGender:false});
+  });
+  await assertFails(getDoc(doc(b,'localby_profiles/alice')));
+  await assertFails(getDoc(doc(b,'localby_private_gender/alice')));
+  await assertFails(setDoc(doc(a,'localby_public_members/alice'),{name:'Alice',avatar:0,gender:'Female',discoverable:true,city:'gurugram',area:'sector 18'}));
+  await assertFails(setDoc(doc(a,'localby_public_members/alice'),{name:'Alice',avatar:0,gender:'',discoverable:true,city:'gurugram',area:'sector 18',latitude:28.5}));
+  await assertSucceeds(setDoc(doc(a,'localby_public_members/alice'),{name:'Alice',avatar:0,gender:'',discoverable:true,city:'gurugram',area:'sector 18'}));
+  const publicGender=writeBatch(a);
+  publicGender.set(doc(a,'localby_private_gender/alice'),{gender:'Female',showGender:true});
+  publicGender.update(doc(a,'localby_public_members/alice'),{gender:'Female'});
+  await assertSucceeds(publicGender.commit());
+  const privateGender=writeBatch(a);
+  privateGender.set(doc(a,'localby_private_gender/alice'),{gender:'Female',showGender:false});
+  privateGender.update(doc(a,'localby_public_members/alice'),{gender:''});
+  await assertSucceeds(privateGender.commit());
+  await assertFails(setDoc(doc(b,`${qpath}/answers/bad`),{uid:'bob',author:'Bob',text:'You are a bitch',createdAt:serverTimestamp()}));
+  const answerBatch=writeBatch(b);
+  answerBatch.set(doc(b,answerPath),{uid:'bob',author:'Bob',text:'Here is a useful answer.',createdAt:serverTimestamp()});
+  answerBatch.set(doc(b,'localby_notifications/alice/items/reply1'),{senderUid:'bob',questionPath:qpath,areaId:area,questionId:'question1',answerId:'reply1',createdAt:serverTimestamp(),read:false});
+  await assertSucceeds(answerBatch.commit());
+  await assertSucceeds(getDoc(doc(a,answerPath)));
+  await assertSucceeds(updateDoc(doc(b,answerPath),{text:'Updated helpful reply',editedAt:serverTimestamp()}));
+  await assertFails(updateDoc(doc(a,answerPath),{text:'Unauthorized edit',editedAt:serverTimestamp()}));
+  await assertFails(updateDoc(doc(b,answerPath),{uid:'alice',text:'Changed author',editedAt:serverTimestamp()}));
+  const thread=`${answerPath}/private_replies/message1`;
+  await assertSucceeds(setDoc(doc(a,thread),{uid:'alice',author:'Alice',text:'Thank you for your reply',createdAt:serverTimestamp()}));
+  await assertSucceeds(getDoc(doc(b,thread)));
+  await assertFails(getDoc(doc(c,thread)));
+  await assertFails(updateDoc(doc(b,thread),{text:'Unauthorized edit',editedAt:serverTimestamp()}));
+  await assertSucceeds(updateDoc(doc(a,thread),{text:'Thanks again',editedAt:serverTimestamp()}));
+
+  await assertFails(getDoc(doc(c,answerPath)));
+  await assertFails(getDoc(doc(c,'localby_notifications/alice/items/reply1')));
+  await assertFails(updateDoc(doc(b,qpath),{likeCount:100}));
+  const like=writeBatch(b);like.set(doc(b,`${qpath}/localby_likes/bob`),{createdAt:serverTimestamp()});like.update(doc(b,qpath),{likeCount:1});await assertSucceeds(like.commit());
+  await assertSucceeds(setDoc(doc(a,'localby_blocks/alice/blocked/bob'),{createdAt:serverTimestamp()}));
+  await assertFails(getDoc(doc(b,thread)));
+  await assertFails(setDoc(doc(b,`${qpath}/answers/blocked`),{uid:'bob',author:'Bob',text:'Another answer',createdAt:serverTimestamp()}));
+  await assertFails(setDoc(doc(b,'localby_connections/alice/requests/bob'),{senderUid:'bob',recipientUid:'alice',senderName:'Bob',status:'pending',createdAt:serverTimestamp()}));
+  const planPath=`lucalby_areas/${area}/questions/plan1`;
+  await env.withSecurityRulesDisabled(async ctx=>{
+    await setDoc(doc(ctx.firestore(),planPath),{uid:'alice',author:'Alice',text:'Anyone up for gym?',createdAt:serverTimestamp(),status:'approved',category:"Let's Go",answerPrivacy:'private'});
+  });
+  const interest=`${planPath}/activity_interest/charlie`;
+  await assertSucceeds(setDoc(doc(c,interest),{name:'Charlie',status:'pending',createdAt:serverTimestamp()}));
+  await assertFails(getDoc(doc(b,interest)));
+  await assertFails(updateDoc(doc(c,interest),{status:'accepted'}));
+  await assertSucceeds(updateDoc(doc(a,interest),{status:'accepted'}));
+  await assertSucceeds(getDoc(doc(c,interest)));
+  await assertFails(setDoc(doc(b,`${planPath}/activity_interest/bob`),{name:'Bob',status:'pending',createdAt:serverTimestamp()}));
+  console.log('Rule checks completed');
+} finally { await env.cleanup(); }

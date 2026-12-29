@@ -1,0 +1,21 @@
+Localby v1.0.6 • Testing build 5
+
+Apply on the latest 1.0.5 project with the chat and Unsend patch already installed.
+Keep a backup. Merge lib and test into the existing folders and replace only the matching files, including pubspec.yaml. Keep your assets, other source files and signing configuration.
+This UI update has no Firebase deployment step.
+
+Run in the Flutter project root
+  flutter pub get
+  flutter analyze
+  flutter test test/localby_106_test.dart
+  flutter run
+
+Check an approved post on My Posts, Home and Saved Posts.
+Only My Posts shows your saved posting area below the time and hides Save.
+Check long addresses on a narrow phone. Older posts can only show stored details.
+Check Home labels, category selection, location confirmation, posting, feedback and profile colours.
+
+For a GitHub test build
+  flutter build apk --release --split-per-abi
+Use the same signing key and compatible ABI. For ARM64 use build/app/outputs/flutter-apk/app-arm64-v8a-release.apk.
+The updater expects a latest release tagged v1.0.6 with the asset Localby.apk.

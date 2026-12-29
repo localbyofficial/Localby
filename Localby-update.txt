@@ -1,0 +1,58 @@
+Localby 0.1.0+1  |  Source patch  |  29 Dec 2026
+
+INSTALL
+1. Back up your project. Extract the zip separately. Merge its contents into
+   A:\FlutterApps\lucalby beside pubspec.yaml. Overwrite matching files only.
+   Keep all other files inside lib and functions. Keep your signing key private.
+2. From the project root in PowerShell run
+   flutter pub get
+   flutter analyze
+3. Compare firestore.rules with the current deployed rules. Preserve any newer
+   changes. Check firebase.json points to the intended rules and functions.
+   To publish the backend changes to the existing project run
+   firebase.cmd deploy --only "firestore:rules,functions:emailOtp,functions:passwordResetOtp" --project my-local-buddy
+   Test older chat clients before rolling this out. Direct message deletes
+   are restricted by the new rules. The patch has not been deployed.
+4. Test with flutter run. Use a spare device or emulator for build 1.
+   Android can reject an installation over a higher version code. Back up
+   local data before uninstalling any old test build.
+
+RELEASE
+Create the new GitHub account and a public Localby repository for APK releases.
+Use your actual GitHub username in place of YOUR_USERNAME (no email or URL).
+Run both lines in the same PowerShell window
+   $env:LOCALBY_GITHUB_OWNER = 'YOUR_USERNAME'
+   .\Build_Localby_v1.bat
+For a debug run with GitHub enabled use
+   flutter run --dart-define=LOCALBY_GITHUB_OWNER=YOUR_USERNAME
+Publish release v0.1.0 and attach build\app\outputs\flutter-apk\Localby.apk
+Keep source, credentials, and signing files private. Without an owner the
+test build skips GitHub updates and invite downloads. Existing installations
+still use their original update URL. Distribute the new APK separately.
+For the next release increase the version and build number.
+
+CHECK ON TWO DEVICES
+- Stop signup before OTP. Firebase Auth may already have a pending account.
+  Log in with the original details, resend and verify to finish signup.
+  Reset is only for verified, enabled password accounts. Test both inboxes.
+- Correct invalid fields and mismatched passwords. Errors should clear.
+  Hold each password eye, release or drag away to mask again.
+- This Area 0.5 km, Near Me 1.5 km, Citywide 15 km. Check posts around
+  each boundary. Legacy approximate locations can affect results.
+  Server-side nearby notification filtering was not verified.
+- Check compact My Posts cards, review status, menu, likes and replies.
+- Chat opens with the post expanded. Hide and reopen it with the keyboard up.
+  Check pending, accepted, plan and group chats. Edit own messages for
+  15 minutes, unsend for 60 minutes. Delete for me hides a message only
+  for your account. Confirm the other participant still sees it.
+
+ADDITIONAL REVIEW
+- Reset sender and app password whitespace normalized. Added SMTP status
+  logging without OTP values. Expired codes fail at the exact expiry time.
+  Signup and reset share 50 mail slots per project per UTC day. Up to 100
+  total reset requests are allowed per UTC day, with a 60-second cooldown per address.
+- Handle unexpected OTP responses and verification on another device.
+- Limit repeated identical network notices for 20 seconds. Validate GitHub
+  release links. Restrict per-user chat hiding in Firestore rules.
+- Local checks passed for Dart analysis, JS syntax, mocked OTP flows and
+  162 Firestore emulator checks. No device, live email or APK test yet.

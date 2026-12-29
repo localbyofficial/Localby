@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "508471678828",
+    "project_id": "my-local-buddy",
+    "storage_bucket": "my-local-buddy.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:508471678828:android:29a13fa20a86a0db1f4549",
+        "android_client_info": {
+          "package_name": "com.lucalby.lucalby"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyA1IcuOBToMKsoK_H_6l9LgKMrnDBsgHcs"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

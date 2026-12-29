@@ -1,0 +1,15 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "localby-post-ai",
+  "main": "src/index.mjs",
+  "compatibility_date": "2026-09-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": { "FIREBASE_PROJECT_ID": "my-local-buddy" },
+  "ai": { "binding": "AI" },
+  "durable_objects": {
+    "bindings": [{"name":"LIMITS","class_name":"DailyLimit"}]
+  },
+  "migrations": [{"tag":"v1","new_sqlite_classes":["DailyLimit"]}],
+  "observability": {"enabled":false}
+}

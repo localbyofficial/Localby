@@ -1,0 +1,672 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Unmatched operations are denied. Server-only collections have no client grants.
+    // Push registrations are private. Only trusted Cloud Functions can list them.
+    match /localby_push_devices/{deviceId} {
+      function validDevice() {
+        let d = request.resource.data;
+        return deviceId.matches(request.auth.uid + "_[a-f0-9]{48}")
+          && d.keys().hasAll(['uid','token','areaKey','posts','help','services','plans','replies','interests','updatedAt'])
+          && d.keys().hasOnly(['uid','token','areaKey','posts','help','services','plans','replies','interests','updatedAt','privatePreview','learn','targetType','quickReply']) && d.get('privatePreview', false) is bool && d.get('quickReply', false) is bool
+          && d.get('learn', false) is bool && d.get('targetType', 'token') in ['token','fid']
+          && (d.get('targetType', 'token') == 'token' || d.token.matches('[A-Za-z0-9_-]{22}'))
+          && d.uid == request.auth.uid && d.token is string && d.token.size() > 0 && d.token.size() <= 4096
+          && d.areaKey is string && d.areaKey.size() <= 1000
+          && d.posts is bool && d.help is bool && d.services is bool && d.plans is bool
+          && d.replies is bool && d.interests is bool && d.updatedAt == request.time;
+      }
+      allow get: if verified() && resource.data.uid == request.auth.uid;
+      allow create: if verified() && validDevice();
+      allow update: if verified() && resource.data.uid == request.auth.uid && validDevice();
+      allow delete: if verified() && ((!exists(/databases/$(database)/documents/localby_push_devices/$(deviceId)) && deviceId.matches(request.auth.uid + "_[a-f0-9]{48}")) || resource.data.uid == request.auth.uid);
+    }
+    match /localby_notification_preferences/{uid} {
+      allow get: if ownUid(uid);
+      allow create, update: if ownUid(uid)
+        && request.resource.data.keys().hasAll(['help','services','plans','updatedAt'])
+        && request.resource.data.keys().hasOnly(['help','services','plans','learn','replies','updatedAt'])
+        && request.resource.data.help is bool && request.resource.data.services is bool
+        && request.resource.data.plans is bool && request.resource.data.get('learn', false) is bool && request.resource.data.get('replies', true) is bool && request.resource.data.updatedAt == request.time;
+    }
+    function notSuspended() {
+      let p = /databases/$(database)/documents/localby_suspensions/$(request.auth.uid);
+      return !exists(p) || get(p).data.active != true;
+    }
+    match /localby_suspensions/{uid} {
+      allow get: if request.auth != null && request.auth.uid == uid;
+    }
+    function verified() {
+      return request.auth != null && request.auth.token.email_verified == true && notSuspended();
+    }
+    function ownUid(uid) { return verified() && request.auth.uid == uid; }
+    function admin() {
+      return verified() &&
+        exists(/databases/$(database)/documents/localby_admins/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/localby_admins/$(request.auth.uid)).data.active == true;
+    }
+    match /localby_admin_devices/{uid}/tokens/{tokenId} {
+      allow create, update: if admin() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['token'])
+        && request.resource.data.token is string && request.resource.data.token == tokenId
+        && tokenId.size() <= 1500;
+      allow delete: if request.auth != null && request.auth.uid == uid;
+    }
+    function owner() { return verified() && resource.data.uid == request.auth.uid; }
+    function bounded(maximum) {
+      return request.query.limit != null && request.query.limit <= maximum;
+    }
+    function cleanLanguage(text) {
+      return text is string && !text.lower().matches('[\\s\\S]*(\\b(fuck(ing|er)?|motherfucker|bitch|asshole|ch[u*]+t[iy]+[iy]*a|chutia|m[aa]+d[ae]rcho+d|b[ae]h?[e]*ncho+d|bho+sdi[kw][ae]?(la|le)?|gaa?nd|gaa?ndu|randi|bsdk|bhosdike|bhosdiki|bhosda|bhosdi|lod[aeu]|lawd[aeu]|laud[aeu]|lund|l[ou]nd|chut|chutiye|madarchod|behenchod|bhenchod|b[. _-]*s[. _-]*d[. _-]*k)\\b|चूतिया|मादरचोद|बहनचोद|भोसड़ी|गांड|गांडू|लंड|लौड़ा|भोसड़ा)[\\s\\S]*');
+    }
+    function validText(minimum) {
+      let d = request.resource.data;
+      return d.uid == request.auth.uid
+        && d.author is string && d.author.size() > 0 && d.author.size() <= 60 && cleanLanguage(d.author)
+        && d.text is string && d.text.size() >= minimum && d.text.size() <= 500
+        && cleanLanguage(d.text) && d.createdAt == request.time;
+    }
+    function validGrid(d) {
+      return !d.keys().hasAny(['gridX','gridY','feedTile']) ||
+        (d.keys().hasAll(['gridX','gridY','feedTile']) &&
+         d.gridX is int && d.gridX >= 0 && d.gridX < 360000 &&
+         d.gridY is int && d.gridY >= 0 && d.gridY <= 180000 &&
+         d.feedTile is int && d.feedTile == int(d.gridY / 40) * 10000 + int(d.gridX / 40));
+    }
+    match /localby_saved/{uid}/items/{id} {
+      allow read, delete: if ownUid(uid);
+      allow create, update: if ownUid(uid)
+        && request.resource.data.keys().hasOnly(['area','savedAt'])
+        && request.resource.data.savedAt == request.time
+        && request.resource.data.area is string && request.resource.data.area.size() <= 1500
+        && request.resource.data.area.matches('[^/]+')
+        && get(/databases/$(database)/documents/lucalby_areas/$(request.resource.data.area)/questions/$(id)).data.status == 'approved';
+    }
+    function validCategory(category) {
+      return category in ['General','Local Help','Services','Recommendations','Housing & Rent','Travel & Transport','Food & Dining','Jobs & Career','Lost & Found','Buy & Sell',"Let's Go",'Sports','Rides','Health & Wellness','Technology','Other','Learn & Teach'];
+    }
+    function validQuestion() {
+      let d = request.resource.data;
+      return d.keys().hasAll(['uid','author','text','createdAt','status','category','answerPrivacy'])
+        && d.keys().hasOnly(['uid','author','text','createdAt','status','category','answerPrivacy','topic','customTopic','safetyAccepted','safetyAcceptedAt','adultDeclared','postSlot','gridX','gridY','feedTile'])
+        && validGrid(d)
+        && validTopic(d)
+        && d.status == 'pending'
+        && d.answerPrivacy == 'private'
+        && validCategory(d.category)
+        && validText(5);
+    }
+    function validTopic(d) {
+      let guided = d.category in ["Let's Go",'Sports','Rides','Services','Learn & Teach'];
+      return !guided || (d.safetyAccepted == true && d.safetyAcceptedAt == request.time
+        && d.topic in (d.category == 'Services' ? ['Housing & Rent','Maid & Cook','Mechanic','Electrician','Plumber','Other'] : d.category == 'Learn & Teach' ? ['Software','Instruments','Subjects','Languages','Editing','Other'] : ['Sports','Gym','Bike Ride','Walk','Travel','Other'])
+        && d.customTopic is string && d.customTopic.size() <= 30
+        && (d.topic == 'Other' ? d.customTopic.size() > 0 && cleanLanguage(d.customTopic) : d.customTopic == '')
+        && (!(d.category in ["Let's Go",'Sports','Rides']) || d.adultDeclared == true));
+    }
+    // Only a recipient may acknowledge a committed message, once.
+    function firstReceipt() {
+      return resource.data.uid != request.auth.uid && !('seenAt' in resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['seenAt'])
+        && request.resource.data.seenAt == request.time;
+    }
+    // Clear only the sender's text. IDs, participants and request limits stay intact.
+    function hideForSelf() {
+      let before = resource.data.get('hiddenFor', {});
+      let after = request.resource.data.hiddenFor;
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['hiddenFor'])
+        && after is map && after.diff(before).affectedKeys().hasOnly([request.auth.uid])
+        && after[request.auth.uid] == true;
+    }
+    function validUnsend() {
+      let d = request.resource.data;
+      return owner() && resource.data.get('unsent',false) == false
+        && request.time < resource.data.createdAt + duration.value(60,'m')
+        && d.diff(resource.data).affectedKeys().hasOnly(['text','unsent'])
+        && d.unsent == true && d.text == '';
+    }
+    function validReplyEdit() {
+      let d = request.resource.data;
+      return resource.data.get('unsent',false) == false
+        && request.time < resource.data.createdAt + duration.value(15,'m')
+        && d.diff(resource.data).affectedKeys().hasOnly(['text','editedAt'])
+        && d.text is string && d.text.size() >= 1 && d.text.size() <= 500
+        && cleanLanguage(d.text) && d.editedAt == request.time;
+    }
+    function validAnswer() {
+      let d = request.resource.data;
+      return d.keys().hasAll(['uid','author','text','createdAt'])
+        && d.keys().hasOnly(['uid','author','text','createdAt']) && validText(1);
+    }
+    // Only a project owner/operator in Firebase Console can grant or revoke this role.
+    match /localby_admins/{uid} {
+      allow get: if ownUid(uid);
+    }
+    function profilePath(uid) { return /databases/$(database)/documents/localby_profiles/$(uid); }
+    function usernamePath(handle) { return /databases/$(database)/documents/localby_usernames/$(handle); }
+    function validHandle(handle) { return handle is string && handle.matches('^[a-z0-9_]{3,20}$'); }
+    function validAvatar(a) {
+      return a is int && ((a >= 0 && a < 78) || (a >= 1000 && a < 504300520));
+    }
+    // Allow the signed-in owner to change only the avatar on legacy documents.
+    function avatarOnly() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['avatar'])
+        && validAvatar(request.resource.data.avatar);
+    }
+    function validProfileCity(city) {
+      return city is string && city.size() <= 60 && cleanLanguage(city)
+        && city.matches("^[\\p{L}\\p{M} .'-]+$") && city.matches(".*\\p{L}.*");
+    }
+    function validProfile(uid) {
+      let d = request.resource.data;
+      return d.keys().hasAll(['name','bio','avatar'])
+        && d.keys().hasOnly(['name','username','bio','profession','avatar','profileCity','firstName','surname'])
+        && (!d.keys().hasAny(['firstName','surname']) ||
+          (d.firstName is string && d.surname is string && d.firstName.size()>0 && d.surname.size()>0
+          && d.name == d.firstName + ' ' + d.surname))
+        && (d.get('profileCity','') == '' || validProfileCity(d.profileCity))
+        && d.name is string && d.name.size() > 0 && d.name.size() <= 60 && cleanLanguage(d.name)
+        && d.bio is string && d.bio.size() <= 160
+        && validAvatar(d.avatar)
+        && ((!d.keys().hasAny(['username','profession']))
+          || (d.keys().hasAll(['username','profession']) && validHandle(d.username)
+            && d.profession is string && d.profession.size() <= 60
+            && getAfter(usernamePath(d.username)).data.uid == uid));
+    }
+    match /localby_profiles/{uid} {
+      allow get: if ownUid(uid);
+      allow create: if ownUid(uid) && validProfile(uid);
+      allow update: if ownUid(uid) && avatarOnly();
+      allow update: if ownUid(uid) && validProfile(uid)
+        && (resource.data.get('username','') == request.resource.data.get('username','')
+          || !resource.data.keys().hasAny(['username'])
+          || !existsAfter(usernamePath(resource.data.username)));
+    }
+    // Shared author name/avatar only; private profiles remain owner-only.
+    match /localby_display_names/{uid} {
+      allow get: if verified();
+      allow create, update: if ownUid(uid)
+        && request.resource.data.keys().hasAll(['name'])
+        && request.resource.data.keys().hasOnly(['name','avatar'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 60 && cleanLanguage(request.resource.data.name)
+        && getAfter(profilePath(uid)).data.name == request.resource.data.name
+        && (!request.resource.data.keys().hasAny(['avatar'])
+          || (validAvatar(request.resource.data.avatar)
+            && getAfter(profilePath(uid)).data.avatar == request.resource.data.avatar));
+    }
+    match /localby_usernames/{handle} {
+      // Availability check: exposes a reserved handle's UID, not email or profile.
+      allow get: if verified();
+      allow create: if verified() && validHandle(handle)
+        && request.resource.data.keys().hasOnly(['uid'])
+        && request.resource.data.uid == request.auth.uid
+        && getAfter(profilePath(request.auth.uid)).data.username == handle;
+      allow delete: if verified() && resource.data.uid == request.auth.uid
+        && getAfter(profilePath(request.auth.uid)).data.get('username','') != handle;
+    }
+    function genderPath(uid) { return /databases/$(database)/documents/localby_private_gender/$(uid); }
+    function publicMemberPath(uid) { return /databases/$(database)/documents/localby_public_members/$(uid); }
+    function genderValues() { return ['Male','Female','Other','Prefer not to say']; }
+    function validGender() {
+      let d = request.resource.data;
+      return d.keys().hasAll(['gender','showGender']) && d.keys().hasOnly(['gender','showGender'])
+        && d.gender in genderValues() && d.showGender is bool
+        && (!d.showGender || d.gender != 'Prefer not to say');
+    }
+    function genderConsistent(uid) {
+      return !existsAfter(publicMemberPath(uid)) || (
+        getAfter(publicMemberPath(uid)).data.gender == (request.resource.data.showGender ? request.resource.data.gender : ''));
+    }
+    match /localby_private_gender/{uid} {
+      allow get: if ownUid(uid);
+      allow create: if request.auth != null && request.auth.uid == uid && notSuspended() && validGender()
+        && (verified() || request.resource.data.showGender == false) && genderConsistent(uid);
+      allow update: if ownUid(uid) && validGender() && genderConsistent(uid);
+    }
+    function safeAreaText(value) {
+      return value is string && value.size() > 0 && value.size() <= 60
+        && !value.matches('.*[0-9]{5,}.*') && !value.matches('.*[0-9]+[.][0-9]+.*') && !value.matches('^[0-9]+$')
+        && !value.lower().matches('.*(house|flat|plot|door)[ ]*(no[.]?[ ]*)?[0-9].*');
+    }
+    function validPublicMember(uid) {
+      let d = request.resource.data;
+      let g = getAfter(genderPath(uid)).data;
+      let visible = d.get('profileVisible',d.discoverable);
+      return d.keys().hasAll(['name','avatar','gender','discoverable','city','area'])
+        && d.keys().hasOnly(['name','avatar','gender','discoverable','city','area','publicBio','profileVisible','profileCity'])
+        && (!('profileCity' in d) || validProfileCity(d.profileCity))
+        && (!('publicBio' in d) || (visible && d.publicBio is string && d.publicBio.size() <= 160
+          && cleanLanguage(d.publicBio) && !d.publicBio.matches('.*(@|[0-9]{7,}|[0-9]+[.][0-9]+).*')))
+        && d.name is string && d.name.size() > 0 && d.name.size() <= 60 && cleanLanguage(d.name)
+        && validAvatar(d.avatar)
+        && d.discoverable is bool && visible is bool && (!d.discoverable || visible) && (visible || g.showGender == true || 'profileCity' in d)
+        && d.gender == (g.showGender == true ? g.gender : '')
+        && (d.discoverable ? (safeAreaText(d.city) && safeAreaText(d.area)) : (d.city == '' && d.area == ''));
+    }
+    // Public directory deliberately has no email, phone, GPS, street or private bio fields.
+    match /localby_public_members/{uid} {
+      allow get: if ownUid(uid) || (verified() && unblocked(request.auth.uid,uid));
+      allow list: if verified() && bounded(100) && resource.data.discoverable == true;
+      // Validate a standalone avatar sync without loading a legacy gender document.
+      allow create: if ownUid(uid) && validPublicMember(uid);
+      allow update: if ownUid(uid) && (
+        (avatarOnly() && getAfter(profilePath(uid)).data.avatar == request.resource.data.avatar)
+        || validPublicMember(uid));
+      allow delete: if ownUid(uid);
+    }
+    match /localby_alert_zones/{uid} {
+      allow create,update: if ownUid(uid) && request.resource.data.keys().hasOnly(['home','inner','outer','updatedAt'])
+        && request.resource.data.home is string && request.resource.data.home.size()<=1000
+        && request.resource.data.inner is list && request.resource.data.outer is list
+        && request.resource.data.inner.size()<=205 && request.resource.data.outer.size()<=205
+        && request.resource.data.home in request.resource.data.inner
+        && request.resource.data.home in request.resource.data.outer
+        && request.resource.data.updatedAt==request.time;
+      allow delete: if ownUid(uid);
+    }
+    match /localby_rewards/{uid}/history/{award} {
+      allow list: if ownUid(uid) && bounded(20);
+      allow get: if ownUid(uid);
+    }
+    match /localby_rewards/{uid} {
+      allow get: if ownUid(uid) || (verified() && unblocked(request.auth.uid,uid));
+    }
+    match /lucalby_areas/{area}/questions/{post}/thanks_by/{giver}/to/{peer} {
+      allow get: if ownUid(giver) && unblocked(giver,peer);
+    }
+    function blockPath(uid, other) { return /databases/$(database)/documents/localby_blocks/$(uid)/blocked/$(other); }
+    function unblocked(a, b) { return !exists(blockPath(a,b)) && !exists(blockPath(b,a)); }
+    match /localby_blocks/{uid}/blocked/{other} {
+      allow get: if ownUid(uid);
+      allow list: if ownUid(uid) && bounded(100);
+      allow create: if ownUid(uid) && uid != other && request.resource.data.keys().hasOnly(['createdAt']) && request.resource.data.createdAt == request.time;
+      allow delete: if ownUid(uid);
+    }
+    match /localby_notifications/{recipient}/items/{noticeId} {
+      function validPart(value, maxLength) {
+        return value is string && value.size() > 0 && value.size() <= maxLength
+          && value.matches('^[^/]+$') && !(value in ['.','..']);
+      }
+      function validNoticeIds(d) {
+        return validPart(d.areaId,1500) && validPart(d.questionId,128)
+          && validPart(noticeId,1500) && validPart(recipient,128)
+          && (!('answerId' in d) || validPart(d.answerId,128))
+          && (!('replyId' in d) || validPart(d.replyId,1500))
+          && (!('planMember' in d) || validPart(d.planMember,128));
+      }
+      function validNotice() {
+        let d = request.resource.data;
+        let q = /databases/$(database)/documents/lucalby_areas/$(d.areaId)/questions/$(d.questionId);
+        let a = /databases/$(database)/documents/lucalby_areas/$(d.areaId)/questions/$(d.questionId)/answers/$(d.answerId);
+        let post = get(q).data;
+        let answer = getAfter(a).data;
+        return d.keys().hasAll(['senderUid','questionPath','areaId','questionId','answerId','createdAt','read'])
+          && d.keys().hasOnly(['senderUid','questionPath','areaId','questionId','answerId','createdAt','read'])
+          && d.senderUid == request.auth.uid && d.senderUid != recipient && unblocked(d.senderUid,recipient)
+          && d.answerId == noticeId && d.questionPath == 'lucalby_areas/' + d.areaId + '/questions/' + d.questionId
+          && post.uid == recipient && post.status == 'approved'
+          && !exists(a) && answer.uid == request.auth.uid && answer.createdAt == request.time
+          && d.createdAt == request.time && d.read == false;
+      }
+      function validPrivateNotice() {
+        let d = request.resource.data;
+        let q = /databases/$(database)/documents/lucalby_areas/$(d.areaId)/questions/$(d.questionId);
+        let a = /databases/$(database)/documents/lucalby_areas/$(d.areaId)/questions/$(d.questionId)/answers/$(d.answerId);
+        let r = /databases/$(database)/documents/lucalby_areas/$(d.areaId)/questions/$(d.questionId)/answers/$(d.answerId)/private_replies/$(d.replyId);
+        return d.keys().hasAll(['senderUid','questionPath','areaId','questionId','answerId','replyId','createdAt','read'])
+          && d.keys().hasOnly(['senderUid','questionPath','areaId','questionId','answerId','replyId','createdAt','read'])
+          && d.replyId == noticeId && d.senderUid == request.auth.uid && recipient != d.senderUid
+          && d.questionPath == 'lucalby_areas/' + d.areaId + '/questions/' + d.questionId
+          && exists(q) && exists(a) && get(q).data.status == 'approved'
+          && ((get(q).data.uid == d.senderUid && get(a).data.uid == recipient) || (get(a).data.uid == d.senderUid && get(q).data.uid == recipient))
+          && unblocked(d.senderUid,recipient) && !exists(r) && existsAfter(r)
+          && getAfter(r).data.uid == d.senderUid && getAfter(r).data.createdAt == request.time
+          && d.createdAt == request.time && d.read == false;
+      }
+      function validPlanMessageNotice() {
+        let d = request.resource.data;
+        let q = /databases/$(database)/documents/lucalby_areas/$(d.areaId)/questions/$(d.questionId);
+        let i = /databases/$(database)/documents/lucalby_areas/$(d.areaId)/questions/$(d.questionId)/activity_interest/$(d.planMember);
+        let m = /databases/$(database)/documents/lucalby_areas/$(d.areaId)/questions/$(d.questionId)/activity_interest/$(d.planMember)/messages/$(d.answerId);
+        return d.keys().hasOnly(['kind','senderUid','planMember','questionPath','areaId','questionId','answerId','createdAt','read'])
+          && d.senderUid == request.auth.uid && recipient != d.senderUid && d.answerId == noticeId
+          && d.questionPath == 'lucalby_areas/' + d.areaId + '/questions/' + d.questionId
+          && get(q).data.status == 'approved' && get(q).data.category in ["Let's Go",'Sports','Rides']
+          && get(i).data.status == 'accepted'
+          && ((d.senderUid == d.planMember && recipient == get(q).data.uid) || (recipient == d.planMember && d.senderUid == get(q).data.uid))
+          && unblocked(d.senderUid,recipient) && !exists(m) && existsAfter(m)
+          && getAfter(m).data.uid == d.senderUid && getAfter(m).data.createdAt == request.time
+          && d.createdAt == request.time && d.read == false;
+      }
+      function validInterestNotice() {
+        let d = request.resource.data;
+        let q = /databases/$(database)/documents/lucalby_areas/$(d.areaId)/questions/$(d.questionId);
+        let i = /databases/$(database)/documents/lucalby_areas/$(d.areaId)/questions/$(d.questionId)/activity_interest/$(d.planMember);
+        let gate = /databases/$(database)/documents/lucalby_areas/$(d.areaId)/questions/$(d.questionId)/interest_limits/$(d.planMember);
+        return d.keys().hasOnly(['kind','senderUid','planMember','questionPath','areaId','questionId','createdAt','read'])
+          && d.senderUid == request.auth.uid && recipient != d.senderUid && d.createdAt == request.time && d.read == false
+          && d.questionPath == 'lucalby_areas/' + d.areaId + '/questions/' + d.questionId
+          && get(q).data.status == 'approved' && get(q).data.category in ["Let's Go",'Sports','Rides']
+          && ((d.kind == 'interest_request' && unblocked(d.senderUid,recipient)
+            && getAfter(gate).data.noticeId == noticeId && getAfter(gate).data.sentAt == request.time
+            && d.planMember == request.auth.uid && recipient == get(q).data.uid && !exists(i) && getAfter(i).data.status == 'pending' && getAfter(i).data.createdAt == request.time)
+          || (d.kind == 'interest_cancel' && noticeId == 'cancel_' + d.questionId + '_' + d.planMember && request.auth.uid == get(q).data.uid && recipient == d.planMember && get(i).data.status == 'accepted' && getAfter(i).data.status == 'cancelled'));
+      }
+      allow get: if ownUid(recipient);
+      allow list: if ownUid(recipient) && bounded(50);
+      allow create: if verified() && validNoticeIds(request.resource.data)
+        && (request.resource.data.get('kind','') == 'plan_message' ? validPlanMessageNotice() : (request.resource.data.get('kind','') in ['interest_request','interest_cancel'] ? validInterestNotice() : (request.resource.data.keys().hasAny(['replyId']) ? validPrivateNotice() : validNotice())));
+      allow update: if ownUid(recipient) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']) && request.resource.data.read == true;
+      allow delete: if ownUid(recipient);
+    }
+    match /localby_reports/{id} {
+      allow create: if verified() && request.resource.data.keys().hasAll(['uid','target','reason','createdAt'])
+        && request.resource.data.keys().hasOnly(['uid','target','reason','createdAt'])
+        && request.resource.data.uid == request.auth.uid && request.resource.data.target is string
+        && request.resource.data.target.size() > 0 && request.resource.data.target.size() <= 1000
+        && request.resource.data.reason in ['Abusive language','Harassment or threats','Spam or scam','Private information','Other']
+        && request.resource.data.createdAt == request.time;
+      allow get: if admin();
+      allow list: if admin() && bounded(100);
+      allow update, delete: if admin();
+    }
+    function validCommunityBase() {
+      let d = request.resource.data;
+      return d.uid == request.auth.uid && d.title is string && d.title.size() >= 3 && d.title.size() <= 80
+        && d.description is string && d.description.size() >= 5 && d.description.size() <= 500
+        && cleanLanguage(d.title) && cleanLanguage(d.description) && safeAreaText(d.city) && safeAreaText(d.area)
+        && d.createdAt == request.time;
+    }
+    match /localby_groups/{id} {
+      allow get: if verified();
+      allow list: if verified() && bounded(100);
+      allow create: if verified() && validCommunityBase() && request.resource.data.keys().hasOnly(['uid','title','description','category','city','area','createdAt'])
+        && request.resource.data.category in ['Community','Food','Travel','Other'];
+      allow delete: if admin() || owner();
+      match /members/{uid} {
+        allow get: if ownUid(uid);
+        allow create: if ownUid(uid) && existsAfter(/databases/$(database)/documents/localby_groups/$(id))
+          && request.resource.data.keys().hasOnly(['createdAt']) && request.resource.data.createdAt == request.time;
+        allow delete: if ownUid(uid);
+      }
+      match /messages/{messageId} {
+        function member() { return verified() && exists(/databases/$(database)/documents/localby_groups/$(id)) && exists(/databases/$(database)/documents/localby_groups/$(id)/members/$(request.auth.uid)); }
+        allow get: if member() || admin();
+        allow list: if (member() || admin()) && bounded(50);
+        allow create: if member() && validAnswer();
+        allow update: if member() && (validUnsend() || (owner() && validReplyEdit()) || hideForSelf());
+        allow delete: if admin();
+      }
+    }
+    match /localby_meetups/{id} {
+      allow get: if verified();
+      allow list: if verified() && bounded(100);
+      allow create: if verified() && validCommunityBase() && request.resource.data.keys().hasOnly(['uid','title','description','category','city','area','createdAt','venue','startsAt'])
+        && request.resource.data.category in ['Sports','Rides'] && request.resource.data.venue is string
+        && request.resource.data.venue.size() >= 3 && request.resource.data.venue.size() <= 100 && cleanLanguage(request.resource.data.venue)
+        && request.resource.data.startsAt is timestamp && request.resource.data.startsAt > request.time;
+      allow delete: if admin() || owner();
+      match /members/{uid} {
+        allow get: if ownUid(uid);
+        allow create: if ownUid(uid) && existsAfter(/databases/$(database)/documents/localby_meetups/$(id))
+          && request.resource.data.keys().hasOnly(['createdAt']) && request.resource.data.createdAt == request.time;
+        allow delete: if ownUid(uid);
+      }
+    }
+    // Private per-user posting confirmation; written atomically with the post.
+    match /localby_post_locations/{uid} {
+      allow get: if ownUid(uid);
+      allow create, update: if ownUid(uid)
+        && request.resource.data.keys().hasAll(['areaKey','confirmedAt'])
+        && request.resource.data.keys().hasOnly(['areaKey','confirmedAt'])
+        && request.resource.data.areaKey is string
+        && request.resource.data.areaKey.size() > 2
+        && request.resource.data.areaKey.size() <= 1500
+        && request.resource.data.confirmedAt == request.time;
+      allow delete: if ownUid(uid);
+    }
+    function confirmedPostingArea(areaId) {
+      let confirmation = getAfter(/databases/$(database)/documents/localby_post_locations/$(request.auth.uid)).data;
+      let catalog = getAfter(/databases/$(database)/documents/localby_area_catalog/$(areaId)).data;
+      return confirmation.areaKey == areaId && confirmation.confirmedAt == request.time
+        && safeAreaText(catalog.city) && safeAreaText(catalog.area);
+    }
+    match /localby_area_catalog/{id} {
+      allow get: if verified();
+      allow list: if verified() && bounded(100);
+      allow create: if verified() && request.resource.data.keys().hasOnly(['city','area'])
+        && safeAreaText(request.resource.data.city) && safeAreaText(request.resource.data.area);
+      allow update: if verified() && request.resource.data == resource.data;
+      allow delete: if admin();
+    }
+    match /localby_support/{ticketId} {
+      allow create: if verified() && request.resource.data.keys().hasOnly(['uid','text','createdAt'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.text is string && request.resource.data.text.size() >= 5
+        && request.resource.data.text.size() <= 500 && request.resource.data.createdAt == request.time;
+      allow get: if admin();
+      allow list: if admin() && bounded(50);
+    }
+    // Personal activity queries (including count aggregations) only match the signed-in owner's UID.
+    // These collection-group names are reserved for Localby in this dedicated project.
+    match /{path=**}/questions/{questionId} {
+      allow list: if bounded(50) && (owner() || admin()
+        || (verified() && resource.data.status == 'approved'));
+    }
+    match /{path=**}/answers/{answerId} {
+      allow list: if bounded(100) && owner();
+    }
+    function inactivePost(d) {
+      return d.get('planClosed',false) == true || d.get('status','pending') in ['rejected','removed','expired','deleted'];
+    }
+    // Only the trusted setup script creates this marker.
+    match /localby_slot_setup/ready {
+      allow get: if verified();
+    }
+    function validSlot(slot) { return slot in ['0','1','2','3','4']; }
+    function ownsSlot(d, area, id) {
+      let slot = d.postSlot;
+      let uid = d.uid;
+      let link = getAfter(/databases/$(database)/documents/localby_slots/$(uid)/slots/$(slot)).data;
+      return validSlot(slot) && link.area == area && link.id == id;
+    }
+    match /localby_slots/{uid}/slots/{slot} {
+      allow get: if ownUid(uid) && validSlot(slot);
+      function freeSlot() {
+        let old = resource.data;
+        let q = /databases/$(database)/documents/lucalby_areas/$(old.area)/questions/$(old.id);
+        return !exists(q) || inactivePost(get(q).data)
+          || get(q).data.uid != uid || get(q).data.get('postSlot','') != slot;
+      }
+      function reserved() {
+        let d = request.resource.data;
+        let q = /databases/$(database)/documents/lucalby_areas/$(d.area)/questions/$(d.id);
+        return d.keys().hasOnly(['area','id']) && d.area is string && d.id is string
+          && d.area.matches('^[^/]+$') && d.id.matches('^[A-Za-z0-9]{20}$')
+          && !exists(q) && getAfter(q).data.uid == uid && getAfter(q).data.postSlot == slot;
+      }
+      allow create: if ownUid(uid) && validSlot(slot) && reserved();
+      allow update: if ownUid(uid) && validSlot(slot) && freeSlot() && reserved();
+    }
+    match /lucalby_areas/{areaId}/questions/{questionId} {
+      allow get: if admin() || (verified() && (resource.data.uid == request.auth.uid || resource.data.status == 'approved'));
+      allow list: if verified() && bounded(50) && (resource.data.uid == request.auth.uid || resource.data.status == 'approved');
+      allow create: if verified() && validQuestion() && exists(/databases/$(database)/documents/localby_slot_setup/ready) && confirmedPostingArea(areaId) && ownsSlot(request.resource.data, areaId, questionId);
+      allow update: if admin()
+        && (!inactivePost(resource.data) || inactivePost(request.resource.data) || ownsSlot(request.resource.data, areaId, questionId))
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','category'])
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['status'])
+          || request.resource.data.status in ['pending','approved','rejected'])
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['category'])
+          || validCategory(request.resource.data.category));
+      // Edits require moderation and cannot revive a released slot.
+      allow update: if owner() && !inactivePost(resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text','category','status','editedAt'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasAny(['text'])
+        && request.resource.data.category == resource.data.category
+        && request.resource.data.text is string
+        && request.resource.data.text.size() >= 5 && request.resource.data.text.size() <= 500
+        && validCategory(request.resource.data.category)
+        && request.resource.data.status == 'pending'
+        && cleanLanguage(request.resource.data.text)
+        && request.resource.data.editedAt == request.time;
+      allow delete: if admin() || owner();
+      function likePath(uid) { return /databases/$(database)/documents/lucalby_areas/$(areaId)/questions/$(questionId)/localby_likes/$(uid); }
+      allow update: if verified() && resource.data.status == 'approved'
+        && unblocked(request.auth.uid,resource.data.uid)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likeCount'])
+        && request.resource.data.likeCount is int && request.resource.data.likeCount >= 0
+        && ((!exists(likePath(request.auth.uid)) && existsAfter(likePath(request.auth.uid))
+              && request.resource.data.likeCount == resource.data.get('likeCount',0) + 1)
+          || (exists(likePath(request.auth.uid)) && !existsAfter(likePath(request.auth.uid))
+              && request.resource.data.likeCount == resource.data.get('likeCount',0) - 1));
+      allow update: if owner() && resource.data.category in ["Let's Go",'Sports','Rides']
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['planClosed','endedAt']) && resource.data.get('planClosed',false) == false
+        && request.resource.data.planClosed == true
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['endedAt']) || request.resource.data.endedAt == request.time);
+      // This timestamp survives withdrawal. Only a new request can advance it.
+      function interestLimit(uid) {
+        return /databases/$(database)/documents/lucalby_areas/$(areaId)/questions/$(questionId)/interest_limits/$(uid);
+      }
+      match /interest_limits/{uid} {
+        function validStamp() {
+          let d = request.resource.data;
+          let interest = /databases/$(database)/documents/lucalby_areas/$(areaId)/questions/$(questionId)/activity_interest/$(uid);
+          return d.keys().hasOnly(['sentAt','noticeId']) && d.sentAt == request.time
+            && d.noticeId is string && d.noticeId.matches('^[A-Za-z0-9]{20}$')
+            && !exists(interest) && getAfter(interest).data.createdAt == request.time;
+        }
+        allow get: if ownUid(uid);
+        allow create: if ownUid(uid) && validStamp();
+        allow update: if ownUid(uid) && request.time >= resource.data.sentAt + duration.value(30,'s') && validStamp();
+      }
+      match /activity_interest/{uid} {
+        function planPath() { return /databases/$(database)/documents/lucalby_areas/$(areaId)/questions/$(questionId); }
+        function activePlan() { return exists(planPath()) && get(planPath()).data.status == 'approved' && get(planPath()).data.category in ["Let's Go",'Sports','Rides'] && get(planPath()).data.get('planClosed',false) == false; }
+        function planOwner() { return verified() && exists(planPath()) && get(planPath()).data.uid == request.auth.uid; }
+        allow get: if verified() && (ownUid(uid) || planOwner());
+        allow list: if planOwner() && bounded(100);
+        allow create: if ownUid(uid) && activePlan() && getAfter(interestLimit(uid)).data.sentAt == request.time && !planOwner() && unblocked(uid,get(planPath()).data.uid)
+          && request.resource.data.keys().hasAll(['name','status','createdAt','adultDeclared','safetyAccepted'])
+          && request.resource.data.keys().hasOnly(['name','status','createdAt','adultDeclared','safetyAccepted'])
+          && request.resource.data.name is string && request.resource.data.name.size() > 0
+          && request.resource.data.name.size() <= 60 && cleanLanguage(request.resource.data.name)
+          && request.resource.data.adultDeclared == true && request.resource.data.safetyAccepted == true && request.resource.data.status == 'pending' && request.resource.data.createdAt == request.time;
+        allow update: if planOwner() && activePlan() && unblocked(uid,request.auth.uid) && resource.data.status == 'pending'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+          && request.resource.data.status in ['accepted','declined'];
+        allow update: if planOwner() && resource.data.status == 'accepted'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) && request.resource.data.status == 'cancelled';
+        allow delete: if (ownUid(uid) && resource.data.status != 'accepted' && resource.data.status != 'cancelled') || admin();
+        match /messages/{messageId} {
+          function interestPath() { return /databases/$(database)/documents/lucalby_areas/$(areaId)/questions/$(questionId)/activity_interest/$(uid); }
+          function participant() { return verified() && exists(planPath()) && get(planPath()).data.status == 'approved'
+            && get(planPath()).data.category in ["Let's Go",'Sports','Rides'] && exists(interestPath()) && get(interestPath()).data.status == 'accepted'
+            && request.auth.uid in [uid,get(planPath()).data.uid] && unblocked(uid,get(planPath()).data.uid); }
+          allow get: if participant();
+          allow list: if participant() && bounded(50);
+          allow create: if participant() && validAnswer();
+          allow update: if participant() && (validUnsend() || (owner() && validReplyEdit()) ||
+            (!owner() && !('seenAt' in resource.data)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['seenAt'])
+            && request.resource.data.seenAt == request.time));
+          allow update: if participant() && hideForSelf();
+        }
+      }
+      match /localby_likes/{uid} {
+        function likedQuestion() { return /databases/$(database)/documents/lucalby_areas/$(areaId)/questions/$(questionId); }
+        function countChanged(delta) { return exists(likedQuestion()) && get(likedQuestion()).data.status == 'approved'
+          && unblocked(uid,get(likedQuestion()).data.uid)
+          && getAfter(likedQuestion()).data.likeCount == get(likedQuestion()).data.get('likeCount',0) + delta; }
+        allow get: if ownUid(uid);
+        allow create: if ownUid(uid) && countChanged(1) && request.resource.data.keys().hasOnly(['createdAt']) && request.resource.data.createdAt == request.time;
+        allow delete: if ownUid(uid) && countChanged(-1);
+      }
+      // Immutable one-request marker survives deletion of an answer.
+      match /direct_requests/{sender} {
+        function linkedAnswer(id) {
+          let a = /databases/$(database)/documents/lucalby_areas/$(areaId)/questions/$(questionId)/answers/$(id);
+          let answer = getAfter(a).data;
+          return !exists(a) && answer.uid == sender && answer.requestState == 'pending';
+        }
+        allow get: if ownUid(sender);
+        allow create: if ownUid(sender) && request.resource.data.keys().hasOnly(['answerId'])
+          && request.resource.data.answerId is string
+          && request.resource.data.answerId.matches('^[a-zA-Z0-9]{20}$')
+          && linkedAnswer(request.resource.data.answerId);
+      }
+      match /answers/{answerId} {
+        function parentPath() {
+          return /databases/$(database)/documents/lucalby_areas/$(areaId)/questions/$(questionId);
+        }
+        function parentApproved() {
+          return exists(parentPath()) && get(parentPath()).data.status == 'approved';
+        }
+        // All posts, including legacy public posts, restrict replies to their participants.
+        function canReadAllAnswers() {
+          return parentApproved() && get(parentPath()).data.uid == request.auth.uid;
+        }
+        allow get: if admin() || (verified() && (canReadAllAnswers() || owner()));
+        allow list: if bounded(100) && (admin() || (verified() && (canReadAllAnswers() || owner())));
+        function newRequest() {
+          let marker = /databases/$(database)/documents/lucalby_areas/$(areaId)/questions/$(questionId)/direct_requests/$(request.auth.uid);
+          let d = request.resource.data;
+          return d.keys().hasOnly(['uid','author','text','createdAt','requestState'])
+            && d.requestState == 'pending' && validText(1)
+            && !exists(marker) && getAfter(marker).data.answerId == answerId;
+        }
+        function openChat() { return resource.data.get('requestState','accepted') == 'accepted'; }
+        function canStartDirectChat() {
+          let post = get(parentPath()).data;
+          return post.status == 'approved' && post.uid is string && post.uid != request.auth.uid
+            && !(post.category in ["Let's Go",'Sports','Rides'])
+            && unblocked(request.auth.uid,post.uid);
+        }
+        allow create: if verified() && canStartDirectChat() && newRequest();
+        allow update: if validUnsend() && parentApproved()
+          && unblocked(request.auth.uid,get(parentPath()).data.uid);
+        allow update: if owner() && resource.data.get('requestState','accepted') in ['pending','accepted'] && parentApproved()
+          && unblocked(request.auth.uid,get(parentPath()).data.uid) && validReplyEdit();
+        allow update: if verified() && canReadAllAnswers() && unblocked(request.auth.uid,resource.data.uid)
+          && ((openChat() && firstReceipt()) ||
+            (resource.data.get('requestState','') == 'pending'
+             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['requestState'])
+             && request.resource.data.requestState in ['accepted','declined']));
+        // Keep the root and request counters intact even if a viewer hides it.
+        allow update: if verified() && (owner() || canReadAllAnswers()) && hideForSelf();
+        allow delete: if admin();
+        match /private_replies/{replyId} {
+          function originalPath() { return /databases/$(database)/documents/lucalby_areas/$(areaId)/questions/$(questionId)/answers/$(answerId); }
+          function participant() {
+            let post = get(parentPath()).data;
+            let answer = get(originalPath()).data;
+            return verified() && post.status == 'approved'
+              && !(post.category in ["Let's Go",'Sports','Rides'])
+              && post.uid is string && answer.uid is string && post.uid != answer.uid
+              && (request.auth.uid == post.uid || request.auth.uid == answer.uid)
+              && unblocked(post.uid, answer.uid);
+          }
+          allow get: if participant();
+          allow list: if participant() && bounded(50);
+          function accepted() {
+            return get(originalPath()).data.get('requestState','accepted') == 'accepted';
+          }
+          function canSend() {
+            let root = get(originalPath()).data;
+            return accepted() || (root.get('requestState','') == 'pending' && (
+              (request.auth.uid == root.uid && replyId == 'second_' + answerId) ||
+              (request.auth.uid == get(parentPath()).data.uid &&
+               getAfter(originalPath()).data.requestState == 'accepted')));
+          }
+          allow create: if participant() && canSend() && validAnswer();
+          allow update: if participant() && (validUnsend() ||
+            (owner() && (accepted() || get(originalPath()).data.get('requestState','') == 'pending') && validReplyEdit()) ||
+            (accepted() && firstReceipt()) || hideForSelf());
+          // No physical deletion: a second pending message must still count.
+        }
+      }
+    }
+  }
+}
